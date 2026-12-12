@@ -1,0 +1,1169 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Asansör Kedisi</title>
+<style>
+  html, body {
+    margin: 0; height: 100%; background: #1b1d2a; overflow: hidden;
+    font-family: system-ui, sans-serif; color: #fff;
+    touch-action: none; user-select: none; -webkit-user-select: none;
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+  #ui {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 10px;
+    background: rgba(0, 0, 0, 0.7); text-align: center; padding: 16px; box-sizing: border-box;
+    overflow-y: auto;
+  }
+  #ui.hidden { display: none; }
+  #ui h1 { margin: 0; font-size: 32px; }
+  #ui p { margin: 0; opacity: 0.9; max-width: 330px; line-height: 1.4; font-size: 14px; }
+  #controls { display: flex; flex-direction: column; gap: 8px; align-items: center; width: 100%; max-width: 340px; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+  button {
+    font-size: 15px; padding: 9px 14px; border: 0; border-radius: 12px;
+    background: #ffb74d; color: #222; font-weight: 700; cursor: pointer;
+  }
+  button.alt { background: #3b4262; color: #fff; }
+  button.big { font-size: 20px; padding: 12px 28px; }
+  button:disabled { opacity: 0.4; cursor: default; }
+  .small { font-size: 12px; opacity: 0.7; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ui">
+  <h1>Asansör Kedisi</h1>
+  <p id="msg"></p>
+  <p id="stats" class="small"></p>
+  <div id="controls"></div>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const ui = document.getElementById('ui');
+const msgEl = document.getElementById('msg');
+const statsEl = document.getElementById('stats');
+const controls = document.getElementById('controls');
+
+// ---------- SABİTLER ----------
+const LW = 360, LH = 640;
+const CAB = { w: 240, h: 330 };
+const FLOOR_Y = 135;
+const CAT_LIMIT = 85;
+const FLOOR_TIME = 15;
+const MAX_ITEMS = 14;
+const FEVER_STREAK = 5;
+const FEVER_TIME = 10;
+const ROPE_DRAIN = 2.2;
+const SAVE_KEY = 'asansorKedisi.v3';
+const MAX_PARTICLES = 80;
+const CHAPTERS = 5;
+const SURVIVE_LIVES = 2;
+const FISH_TIME = 60;
+
+const REGIONS = [
+  { name: 'Apartman',          sky: ['#2a2f45', '#14162a'], win: 'apt',      fugu: false, lasers: false },
+  { name: 'Alışveriş merkezi', sky: ['#3a2430', '#1a0f16'], win: 'mall',     fugu: true,  lasers: false },
+  { name: 'Otel',              sky: ['#2a1f3d', '#120c1f'], win: 'otel',     fugu: false, lasers: false },
+  { name: 'Gökdelen',          sky: ['#1d1040', '#06050f'], win: 'gokdelen', fugu: false, lasers: true  },
+  { name: 'Uzay istasyonu',    sky: ['#05060d', '#000000'], win: 'uzay',     fugu: false, lasers: false },
+];
+
+const CATS = {
+  tekir:    { name: 'Tekir',       cost: 0,  lives: 3, speed: 1,    col: '#f0a04b', desc: 'Klasik kedi. Pasif özellik yok.' },
+  tombik:   { name: 'Tombik',      cost: 30, lives: 4, speed: 0.8,  col: '#e8c07a', desc: '4 canla başlar ama yavaş hareket eder.' },
+  smokin:   { name: 'Smokin Kedi', cost: 40, lives: 3, speed: 1,    col: '#2b2b33', bonus: 0.1, desc: 'Her puana %10 bonus.' },
+  sfenks:   { name: 'Sfenks',      cost: 50, lives: 3, speed: 1,    col: '#f2b8b8', dodgeBonus: 1.2, desc: 'Kaçınca %20 fazla puan.' },
+  astronot: { name: 'Astronot',    cost: 60, lives: 3, speed: 1,    col: '#e9eef5', laserImmune: true, desc: 'Lazerlerden etkilenmez.' },
+  nyan:     { name: 'Nyan',        cost: 80, lives: 3, speed: 1.15, col: '#ff9ad5', trail: true, desc: 'Gökkuşağı izi bırakır, daha hızlı hareket eder.' },
+};
+
+const SKINS = {
+  default: { name: 'Klasik',           cost: 0,  wall: '#4f5a6e', frame: '#8c9bb0', floor: '#6b5a48', stroke: '#c9d2df' },
+  altin:   { name: 'Altın varaklı',    cost: 25, wall: '#6b5520', frame: '#c9a227', floor: '#8a6d1f', stroke: '#ffd76b' },
+  ahsap:   { name: 'Ahşap nostaljik',  cost: 15, wall: '#6e4a2a', frame: '#a0703f', floor: '#4a301b', stroke: '#d7a86e' },
+  cam:     { name: 'Cam kapsül',       cost: 35, wall: 'rgba(190,225,255,0.3)', frame: '#dfeeff', floor: '#4f5a6e', stroke: '#ffffff' },
+};
+
+const OBJ = [
+  { w: 34, h: 38, color: '#c26a3d', wt: 2.2, name: 'saksı' },
+  { w: 28, h: 40, color: '#3f7fbf', wt: 1.0, name: 'kitap' },
+  { w: 20, h: 28, color: '#e6e6e6', wt: 0.5, name: 'bardak' },
+  { w: 24, h: 12, color: '#2b2b2b', wt: 0.3, name: 'kumanda' },
+  { w: 42, h: 28, color: '#d94b4b', wt: 2.8, name: 'ütü' },
+];
+const SUSHI = [
+  { w: 30, h: 14, color: '#f3e9d2', wt: 0.8, name: 'suşi tabağı' },
+  { w: 26, h: 20, color: '#ff7a59', wt: 0.6, name: 'somon' },
+];
+
+// ---------- KALICI VERİ ----------
+const meta = {
+  fish: 0, best: 0, bestFloor: 1,
+  cats: ['tekir'], cat: 'tekir', skins: ['default'], skin: 'default',
+  daily: null, story: 1, fishBest: 0, surviveBest: 0,
+};
+
+function loadMeta() {
+  try {
+    const d = JSON.parse(localStorage.getItem(SAVE_KEY));
+    if (d) Object.assign(meta, d);
+  } catch (e) {}
+  if (!meta.cats.includes('tekir')) meta.cats.unshift('tekir');
+  if (!meta.skins.includes('default')) meta.skins.unshift('default');
+}
+function saveMeta() {
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(meta)); } catch (e) {}
+}
+
+// ---------- RASTGELELİK (günlük kule için tohumlu) ----------
+let rng = Math.random;
+function mulberry(a) {
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+function strHash(s) {
+  let h = 2166136261;
+  for (const ch of s) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+function todayKey() {
+  const d = new Date();
+  return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+}
+
+// ---------- SES ----------
+let AC = null;
+function audio() {
+  if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { AC = null; } }
+  if (AC && AC.state === 'suspended') AC.resume();
+  return AC;
+}
+function tone(freq, dur, type, vol, when, slide) {
+  const a = audio(); if (!a) return;
+  const t = a.currentTime + (when || 0);
+  const o = a.createOscillator(), g = a.createGain();
+  o.type = type || 'sine';
+  o.frequency.setValueAtTime(freq, t);
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(40, freq + slide), t + dur);
+  g.gain.setValueAtTime(vol || 0.1, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(a.destination);
+  o.start(t); o.stop(t + dur + 0.05);
+}
+function noise(dur, vol) {
+  const a = audio(); if (!a) return;
+  const len = Math.floor(a.sampleRate * dur);
+  const buf = a.createBuffer(1, len, a.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+  const src = a.createBufferSource(), g = a.createGain();
+  src.buffer = buf; g.gain.value = vol || 0.08;
+  src.connect(g); g.connect(a.destination); src.start();
+}
+const NOTES = [523, 587, 659, 784, 880, 1047];
+const sfx = {
+  tick:  () => tone(900, 0.04, 'square', 0.05),
+  meow:  () => tone(520, 0.35, 'triangle', 0.15, 0, 300),
+  hit:   () => tone(180, 0.25, 'sawtooth', 0.12, 0, -120),
+  box:   () => { tone(600, 0.1, 'triangle', 0.12); tone(800, 0.15, 'triangle', 0.12, 0.1); },
+  bark:  () => { tone(300, 0.12, 'square', 0.14); tone(260, 0.12, 'square', 0.14, 0.16); },
+  creak: () => tone(120, 0.5, 'sawtooth', 0.08, 0, 60),
+  note:  (i) => tone(NOTES[Math.min(i, NOTES.length - 1)], 0.25, 'sine', 0.14),
+  fish:  () => { tone(880, 0.1, 'sine', 0.12); tone(1320, 0.12, 'sine', 0.1, 0.08); },
+  win:   () => { tone(523, 0.15, 'triangle', 0.12); tone(659, 0.15, 'triangle', 0.12, 0.15); tone(784, 0.3, 'triangle', 0.12, 0.3); },
+};
+function buzz(p) { try { if (navigator.vibrate) navigator.vibrate(p); } catch (e) {} }
+
+// ---------- OYUN DURUMU ----------
+let S = null;
+let running = false;
+let keyL = false, keyR = false;
+let gyro = 0, gyroOn = false, gyroListening = false;
+let lastMode = 'normal';
+let lastChapter = 1;
+let isOver = false;
+let overMsg = '';
+let lastResult = null;
+
+const cdef = () => CATS[meta.cat];
+
+function regionIdx(f) { return Math.min(REGIONS.length - 1, Math.floor((f - 1) / 10)); }
+function regionOf(f) { return REGIONS[regionIdx(f)]; }
+
+function newState(mode, chapter) {
+  const startFloor = mode === 'story' ? 10 * (chapter - 1) + 1 : 1;
+  return {
+    mode, chapter,
+    t: 0, over: false,
+    lives: mode === 'survive' ? SURVIVE_LIVES : cdef().lives,
+    score: 0, fish: 0, streak: 0, fever: 0,
+    rope: 100, creakT: 0,
+    shield: false, lastHit: '',
+    floor: startFloor, nextFloorAt: FLOOR_TIME,
+    goal: mode === 'story' ? startFloor + 6 : 0,
+    timeLeft: mode === 'fish' ? FISH_TIME : 0,
+    squash: 0,
+    cat: { x: 0, v: 0, hurt: 0 },
+    tilt: 0, angle: 0,
+    items: [], lasers: [], trail: [], trailT: 0,
+    spawnT: 1, gustT: 4, laserT: 3,
+    pops: [], particles: [],
+    flash: 0, blink: 0, blinkT: 2.5,
+  };
+}
+
+function mult(s) { return 1 + Math.min(3, Math.floor(s.streak / 2)); }
+function addScore(s, base) {
+  const cb = cdef().bonus || 0;
+  s.score += Math.round(base * mult(s) * (s.fever > 0 ? 2 : 1) * (1 + cb));
+}
+function popText(text, color) {
+  S.pops.push({ text, color, t: 1.8 });
+  if (S.pops.length > 5) S.pops.shift();
+}
+function burst(s, x, y, color, n) {
+  for (let i = 0; i < n; i++) {
+    if (s.particles.length >= MAX_PARTICLES) s.particles.shift();
+    const a = rng() * Math.PI * 2;
+    const sp = 40 + rng() * 120;
+    s.particles.push({
+      x, y,
+      vx: Math.cos(a) * sp,
+      vy: Math.sin(a) * sp - 60,
+      life: 0.5 + rng() * 0.4,
+      max: 0.9,
+      color,
+      size: 2 + rng() * 3,
+    });
+  }
+}
+function inputTilt() {
+  if (gyroOn) return gyro;
+  return (keyR ? 1 : 0) - (keyL ? 1 : 0);
+}
+
+function pickItem(s) {
+  if (s.mode === 'fish') {
+    if (rng() < 0.6) return { kind: 'fish', w: 22, h: 12, color: '#ffcc33', name: 'balık' };
+    return { kind: 'obj', ...OBJ[Math.floor(rng() * OBJ.length)] };
+  }
+  const R = regionOf(s.floor);
+  const r = rng();
+  if (r < 0.04 && s.floor >= 3) return { kind: 'box', w: 30, h: 26, color: '#c8965a', name: 'karton kutu' };
+  if (r < 0.08 && s.floor >= 4) return { kind: 'thief', w: 26, h: 26, color: '#111', name: 'hırsız kedi' };
+  if (r < 0.11 && s.floor >= 6) return { kind: 'dog', w: 34, h: 24, color: '#9c7a4c', name: 'köpek' };
+  if (R.lasers && r < 0.14 && s.floor >= 3) return { kind: 'laserdot', w: 10, h: 10, color: '#ff2b2b', name: 'lazer' };
+  if (r < 0.20 && s.floor >= 2) return { kind: 'fish', w: 22, h: 12, color: '#ffcc33', name: 'balık' };
+  if (R.fugu && r < 0.27) return { kind: 'fugu', w: 22, h: 18, color: '#d9c46a', name: 'fugu' };
+  const list = R.fugu ? SUSHI : OBJ;
+  const t = list[Math.floor(rng() * list.length)];
+  return { kind: 'obj', ...t };
+}
+
+function setFloor(s, f, up) {
+  const before = regionIdx(s.floor);
+  s.floor = Math.max(1, f);
+  if (up) { addScore(s, 10); sfx.tick(); s.squash = 0.25; }
+  else { s.squash = 0.15; }
+  const after = regionIdx(s.floor);
+  if (after !== before) popText('Bölge: ' + REGIONS[after].name, '#ffd24a');
+  else if (up) popText('Kat ' + s.floor, '#ffffff');
+}
+
+function onDodge(s, it) {
+  s.streak++;
+  s.rope = Math.min(100, s.rope + 10);
+  const sfb = cdef().dodgeBonus || 1;
+  addScore(s, 5 * sfb);
+  burst(s, it.x, FLOOR_Y - 20, it.color || '#ffd24a', 8);
+  s.squash = Math.max(s.squash, 0.06);
+  if (s.streak >= 2) sfx.note(Math.min(5, s.streak - 2));
+  if (s.streak >= FEVER_STREAK) {
+    s.streak = 0;
+    s.fever = Math.max(s.fever, FEVER_TIME);
+    sfx.meow();
+    popText('SÜPER MİYAV MODU!', '#ffd24a');
+    burst(s, s.cat.x, FLOOR_Y - 30, '#ffd24a', 24);
+    buzz([80, 40, 80]);
+  }
+}
+
+function damage(s, name, fromX) {
+  if (s.shield) {
+    s.shield = false;
+    sfx.box();
+    popText('Kalkan kırıldı!', '#c8965a');
+    burst(s, s.cat.x, FLOOR_Y - 30, '#c8965a', 12);
+    return;
+  }
+  s.lives--;
+  s.streak = 0;
+  s.fever = 0;
+  s.rope = Math.max(0, s.rope - 15);
+  s.cat.hurt = 0.6;
+  s.flash = 0.35;
+  s.lastHit = name;
+  const ref = (fromX === undefined) ? s.cat.x : fromX;
+  s.cat.v += (Math.sign(s.cat.x - ref) || 1) * 120;
+  burst(s, s.cat.x, FLOOR_Y - 30, '#ff6b6b', 14);
+  sfx.hit();
+  buzz(200);
+  popText(name + '!', '#ff6b6b');
+  if (s.lives <= 0) endGame(false);
+}
+
+function onHit(s, it) {
+  switch (it.kind) {
+    case 'box':
+      s.shield = true; sfx.box(); popText('Karton kutu! Kalkan', '#c8965a');
+      burst(s, it.x, it.y, '#c8965a', 10);
+      break;
+    case 'fish':
+      s.fish++; sfx.fish(); popText('+1 altın balık', '#ffd24a');
+      burst(s, it.x, it.y, '#ffd24a', 10);
+      break;
+    case 'thief':
+      s.score = Math.max(0, s.score - 50); sfx.meow();
+      popText('Hırsız kedi 50 puan çaldı!', '#ff8a8a');
+      burst(s, it.x, it.y, '#333', 10);
+      break;
+    case 'dog':
+      setFloor(s, s.floor - 2, false); s.cat.hurt = 0.3; sfx.bark();
+      popText('Hav! 2 kat düştük', '#ff8a8a');
+      break;
+    case 'laserdot':
+      setFloor(s, s.floor + 5, false); addScore(s, 50); s.squash = 0.3; sfx.meow();
+      popText('Lazer! +5 kat', '#ff4d4d');
+      burst(s, s.cat.x, FLOOR_Y - 30, '#ff4d4d', 20);
+      break;
+    case 'fugu':
+      popText('Zehirli fugu!', '#d9c46a');
+      damage(s, 'fugu', it.x);
+      break;
+    default:
+      damage(s, it.name, it.x);
+  }
+}
+
+function update(dt) {
+  const s = S;
+  if (s.over) return;
+  s.t += dt;
+  const def = cdef();
+  const c = s.cat;
+  const R = regionOf(s.floor);
+
+  // Balık avında süre
+  if (s.mode === 'fish') {
+    s.timeLeft -= dt;
+    if (s.timeLeft <= 0) { endGame(false); return; }
+  }
+
+  // Kat zamanı
+  if (s.t >= s.nextFloorAt) {
+    s.nextFloorAt += FLOOR_TIME;
+    setFloor(s, s.floor + 1, true);
+    if (s.mode === 'story' && s.floor >= s.goal) { endGame(true); return; }
+  }
+
+  // Süper Miyav Modu süresi
+  if (s.fever > 0) {
+    s.fever -= dt;
+    if (s.fever <= 0) { s.fever = 0; popText('Süper miyav bitti', '#ffffff'); }
+  }
+  s.squash = Math.max(0, s.squash - dt * 2.5);
+  s.flash = Math.max(0, s.flash - dt * 1.5);
+  s.pops.forEach(p => p.t -= dt);
+  s.pops = s.pops.filter(p => p.t > 0);
+
+  // Parçacıklar
+  for (const p of s.particles) {
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vy += 220 * dt;
+    p.life -= dt;
+  }
+  s.particles = s.particles.filter(p => p.life > 0);
+
+  // Göz kırpma
+  s.blinkT -= dt;
+  if (s.blinkT <= 0) { s.blink = 0.12; s.blinkT = 2 + rng() * 3; }
+  s.blink = Math.max(0, s.blink - dt);
+
+  // Kabin eğimi
+  const target = inputTilt();
+  s.tilt += (target - s.tilt) * Math.min(1, dt * 8);
+  s.angle = s.tilt * 0.3;
+
+  // Kedi fiziği
+  const spd = def.speed * (s.fever > 0 ? 1.3 : 1);
+  c.v += s.tilt * 240 * spd * dt;
+  c.v *= Math.max(0, 1 - dt);
+  c.x += c.v * dt;
+  if (Math.abs(c.x) > CAT_LIMIT) { c.x = Math.sign(c.x) * CAT_LIMIT; c.v *= -0.35; }
+  c.hurt = Math.max(0, c.hurt - dt);
+
+  // Nyan izi
+  if (def.trail) {
+    s.trailT -= dt;
+    if (s.trailT <= 0) {
+      s.trailT = 0.04;
+      s.trail.unshift(c.x);
+      if (s.trail.length > 14) s.trail.pop();
+    }
+  }
+
+  // Rüzgar darbeleri
+  s.gustT -= dt;
+  if (s.gustT <= 0) {
+    c.v += (rng() < 0.5 ? -1 : 1) * (50 + s.floor * 8);
+    s.gustT = Math.max(2.5, 5 - s.floor * 0.3) * (0.7 + rng() * 0.6);
+  }
+
+  // Halat (hayatta kalmada daha hızlı biter)
+  const drain = (ROPE_DRAIN + s.floor * 0.03) * (s.mode === 'survive' ? 1.6 : 1);
+  s.rope = Math.max(0, s.rope - drain * dt);
+  if (s.rope < 25) {
+    s.creakT -= dt;
+    if (s.creakT <= 0) { sfx.creak(); s.creakT = 1.4; }
+  }
+  if (s.rope <= 0) {
+    s.rope = 50;
+    sfx.creak();
+    popText('Halat koptu!', '#ff4d4d');
+    damage(s, 'halat koptu', c.x);
+    if (s.over) return;
+  }
+
+  // Lazerler (sadece Gökdelen bölgesinde)
+  if (R.lasers) {
+    s.laserT -= dt;
+    if (s.laserT <= 0) {
+      s.lasers.push({ x: (rng() * 2 - 1) * (CAB.w / 2 - 30), t: 0, on: false, hit: false });
+      s.laserT = 2 + rng() * 1.5;
+    }
+    for (let i = s.lasers.length - 1; i >= 0; i--) {
+      const L = s.lasers[i];
+      L.t += dt;
+      if (!L.on && L.t > 0.9) { L.on = true; L.t = 0; tone(1400, 0.15, 'square', 0.04); }
+      if (L.on) {
+        if (!L.hit && !def.laserImmune && Math.abs(c.x - L.x) < 16) {
+          L.hit = true;
+          damage(s, 'lazer', L.x);
+          if (s.over) return;
+        }
+        if (L.t > 0.4) s.lasers.splice(i, 1);
+      }
+    }
+  } else if (s.lasers.length) {
+    s.lasers.length = 0;
+  }
+
+  // Düşen eşyalar
+  s.spawnT -= dt;
+  if (s.spawnT <= 0 && s.items.length < MAX_ITEMS) {
+    const it = pickItem(s);
+    const space = R.win === 'uzay';
+    it.x = (rng() * 2 - 1) * (CAB.w / 2 - 30);
+    it.y = -CAB.h / 2 - 40;
+    it.vy = (space ? 90 : 150) + s.floor * 14;
+    it.vx = space ? (rng() * 2 - 1) * 60 : 0;
+    it.rot = 0;
+    it.spin = (rng() * 2 - 1) * 3;
+    s.items.push(it);
+    const mod = s.mode === 'survive' ? 0.75 : (s.mode === 'fish' ? 0.8 : 1);
+    s.spawnT = Math.max(0.6, 1.8 - s.floor * 0.1) * mod * (0.7 + rng() * 0.6);
+  }
+
+  // Eşya hareketi, çarpışma ve kaçışlar
+  const catTop = FLOOR_Y - 48;
+  const limit = CAB.w / 2 - 15;
+  for (let i = s.items.length - 1; i >= 0; i--) {
+    const it = s.items[i];
+    it.y += it.vy * dt;
+    it.x += (it.vx || 0) * dt;
+    it.rot = (it.rot || 0) + (it.spin || 0) * dt;
+    if (Math.abs(it.x) > limit) { it.x = Math.sign(it.x) * limit; it.vx = -(it.vx || 0); }
+    const bottom = it.y + it.h / 2;
+
+    if (bottom >= catTop && bottom <= FLOOR_Y + 12 && Math.abs(it.x - c.x) < it.w / 2 + 14) {
+      s.items.splice(i, 1);
+      onHit(s, it);
+      if (s.over) return;
+      continue;
+    }
+
+    if (bottom >= FLOOR_Y) {
+      s.items.splice(i, 1);
+      if (it.kind === 'obj') c.v += (Math.sign(c.x - it.x) || 1) * (it.wt || 0.5) * 20;
+      if (['obj', 'fugu', 'thief', 'dog'].includes(it.kind)) onDodge(s, it);
+    }
+  }
+}
+
+// ---------- ÇİZİM ----------
+function draw() {
+  const W = canvas.width, H = canvas.height;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#1b1d2a';
+  ctx.fillRect(0, 0, W, H);
+
+  const sc = Math.min(W / LW, H / LH);
+  const ox = (W - LW * sc) / 2, oy = (H - LH * sc) / 2;
+  ctx.setTransform(sc, 0, 0, sc, ox, oy);
+
+  drawBackground(S);
+
+  const shake = (running && S.cat.hurt > 0) ? Math.sin(S.t * 50) * S.cat.hurt * 4 : 0;
+  ctx.save();
+  ctx.translate(LW / 2 + shake, LH / 2 - 20);
+  ctx.rotate(S.angle);
+  ctx.scale(1 - S.squash * 0.08, 1 + S.squash * 0.12);
+  drawCabin(S);
+  drawParticles(S);
+  ctx.restore();
+
+  if (S.flash > 0) {
+    ctx.fillStyle = `rgba(255, 40, 40, ${S.flash * 0.4})`;
+    ctx.fillRect(0, 0, LW, LH);
+  }
+
+  drawHUD(S);
+}
+
+function drawParticles(s) {
+  for (const p of s.particles) {
+    ctx.globalAlpha = Math.max(0, p.life / p.max);
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawBackground(s) {
+  const R = regionOf(s.floor);
+  const g = ctx.createLinearGradient(0, 0, 0, LH);
+  g.addColorStop(0, R.sky[0]); g.addColorStop(1, R.sky[1]);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, LW, LH);
+
+  const scroll = R.win === 'uzay' ? (s.t * 40) % 90 : 0;
+  const fever = s.fever > 0;
+
+  for (let row = 0, y = -scroll; y < LH; row++, y += 90) {
+    for (let col = 0; col < 2; col++) {
+      const x = col ? LW - 60 : 20;
+      const lit = ((row * 7 + col * 3 + s.floor) % 3) !== 0;
+
+      if (fever) {
+        ctx.fillStyle = '#ffcf4a';
+        ctx.fillRect(x, y + 10, 40, 50);
+        drawFish(x + 20, y + 35);
+      } else if (R.win === 'uzay') {
+        ctx.fillStyle = '#0b0e1f';
+        ctx.fillRect(x, y + 10, 40, 50);
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(x + 8, y + 20, 2, 2);
+        ctx.fillRect(x + 28, y + 44, 2, 2);
+        ctx.fillRect(x + 16, y + 30, 1, 1);
+        ctx.fillStyle = '#e0884f';
+        ctx.beginPath(); ctx.arc(x + 20, y + 35, 7, 0, Math.PI * 2); ctx.fill();
+      } else if (R.win === 'gokdelen') {
+        const flick = ((row + col + Math.floor(s.t * 2)) % 3) === 0;
+        ctx.fillStyle = flick ? '#ff4fd8' : '#37f2ff';
+        ctx.fillRect(x - 2, y + 8, 44, 54);
+        ctx.fillStyle = '#0a0620';
+        ctx.fillRect(x + 2, y + 12, 36, 46);
+        ctx.fillStyle = (row + col) % 2 ? '#ff4fd8' : '#37f2ff';
+        ctx.fillRect(x + 8, y + 30, 24, 3);
+      } else if (R.win === 'otel') {
+        ctx.fillStyle = lit ? '#f0d9a0' : '#241b33';
+        ctx.fillRect(x, y + 10, 40, 50);
+        if (lit) {
+          ctx.fillStyle = '#8a2b3a';
+          ctx.fillRect(x, y + 10, 6, 50);
+          ctx.fillRect(x + 34, y + 10, 6, 50);
+          drawWindowAnimal((row + col) % 4, x + 20, y + 35);
+        }
+      } else if (R.win === 'mall') {
+        ctx.fillStyle = lit ? '#ffb3a0' : '#22263a';
+        ctx.fillRect(x, y + 10, 40, 50);
+        if (lit) drawSushiWin(x + 20, y + 35, (row + col) % 3 === 0);
+      } else {
+        ctx.fillStyle = lit ? '#f5c869' : '#22263a';
+        ctx.fillRect(x, y + 10, 40, 50);
+        if (lit) drawWindowAnimal((row + col) % 4, x + 20, y + 35);
+      }
+    }
+  }
+}
+
+function drawSushiWin(cx, cy, fugu) {
+  ctx.save(); ctx.translate(cx, cy);
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.ellipse(0, 0, 12, 8, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#ff7a59';
+  ctx.fillRect(-6, -2, 12, 5);
+  if (fugu) {
+    ctx.fillStyle = '#d9c46a';
+    ctx.beginPath(); ctx.ellipse(0, -14, 7, 5, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawFish(x, y) {
+  ctx.save(); ctx.translate(x, y);
+  ctx.fillStyle = '#ffb300';
+  ctx.beginPath(); ctx.ellipse(0, 0, 11, 6, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(-9, 0); ctx.lineTo(-17, -6); ctx.lineTo(-17, 6); ctx.fill();
+  ctx.fillStyle = '#222';
+  ctx.beginPath(); ctx.arc(5, -1, 1.4, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
+function drawWindowAnimal(type, cx, cy) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.fillStyle = '#3a2f2a';
+  if (type === 0) {
+    ctx.beginPath(); ctx.ellipse(0, 4, 12, 7, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(10, -4, 6, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(6, -8, 3, 6, 0.3, 0, Math.PI * 2); ctx.fill();
+  } else if (type === 1) {
+    ctx.beginPath(); ctx.ellipse(0, 0, 9, 6, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(8, -5, 4, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(12, -5); ctx.lineTo(16, -4); ctx.lineTo(12, -3); ctx.fill();
+  } else if (type === 2) {
+    ctx.fillStyle = 'rgba(120, 190, 255, 0.5)';
+    ctx.beginPath(); ctx.arc(0, 2, 12, 0, Math.PI); ctx.fill();
+    ctx.fillStyle = '#ff8a3d';
+    ctx.beginPath(); ctx.ellipse(0, -2, 5, 3, 0, 0, Math.PI * 2); ctx.fill();
+  } else {
+    ctx.beginPath(); ctx.ellipse(0, 4, 10, 7, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(0, -6, 6, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(-5, -10); ctx.lineTo(-4, -15); ctx.lineTo(-1, -11); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(5, -10); ctx.lineTo(4, -15); ctx.lineTo(1, -11); ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawCabin(s) {
+  const hw = CAB.w / 2, hh = CAB.h / 2;
+  const sk = SKINS[meta.skin] || SKINS.default;
+
+  ctx.fillStyle = sk.wall;
+  ctx.fillRect(-hw, -hh, CAB.w, CAB.h);
+  ctx.fillStyle = sk.frame;
+  ctx.fillRect(-hw - 10, -hh, 10, CAB.h);
+  ctx.fillRect(hw, -hh, 10, CAB.h);
+  ctx.fillStyle = sk.floor;
+  ctx.fillRect(-hw - 10, FLOOR_Y, CAB.w + 20, hh - FLOOR_Y + 10);
+
+  ctx.fillStyle = 'rgba(200, 230, 255, 0.18)';
+  ctx.fillRect(-hw + 20, -hh + 40, 60, 120);
+
+  ctx.fillStyle = '#d8d2c4';
+  ctx.fillRect(hw - 40, -40, 22, 90);
+  ctx.fillStyle = '#ff6b6b';
+  ctx.beginPath(); ctx.arc(hw - 29, -20, 4, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#7ee08b';
+  ctx.beginPath(); ctx.arc(hw - 29, 0, 4, 0, Math.PI * 2); ctx.fill();
+
+  ctx.strokeStyle = sk.stroke;
+  ctx.lineWidth = 3;
+  ctx.strokeRect(-hw, -hh, CAB.w, CAB.h);
+
+  // Lazerler
+  for (const L of s.lasers) {
+    if (!L.on) {
+      ctx.strokeStyle = 'rgba(255, 60, 60, 0.6)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath(); ctx.moveTo(L.x, -hh); ctx.lineTo(L.x, FLOOR_Y); ctx.stroke();
+      ctx.setLineDash([]);
+    } else {
+      ctx.strokeStyle = 'rgba(255, 40, 40, 0.5)';
+      ctx.lineWidth = 8;
+      ctx.beginPath(); ctx.moveTo(L.x, -hh); ctx.lineTo(L.x, FLOOR_Y); ctx.stroke();
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(L.x, -hh); ctx.lineTo(L.x, FLOOR_Y); ctx.stroke();
+    }
+  }
+
+  for (const it of s.items) drawItem(it);
+  drawCatShadow(s);
+  drawCat(s);
+}
+
+function drawCatShadow(s) {
+  const w = 34 - Math.min(6, Math.abs(s.cat.v) / 20);
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
+  ctx.beginPath();
+  ctx.ellipse(s.cat.x, FLOOR_Y + 2, w, 4, 0, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawItem(it) {
+  const w = it.w, h = it.h;
+  ctx.save();
+  ctx.translate(it.x, it.y);
+  ctx.rotate(it.rot || 0);
+  switch (it.kind) {
+    case 'fish':
+      drawFish(0, 0);
+      break;
+    case 'laserdot':
+      ctx.fillStyle = 'rgba(255, 40, 40, 0.35)';
+      ctx.beginPath(); ctx.arc(0, 0, 9, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ff2b2b';
+      ctx.beginPath(); ctx.arc(0, 0, 4, 0, Math.PI * 2); ctx.fill();
+      break;
+    case 'thief':
+      ctx.fillStyle = '#111';
+      ctx.beginPath(); ctx.ellipse(0, 4, 10, 7, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(0, -6, 6, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(-5, -10); ctx.lineTo(-4, -15); ctx.lineTo(-1, -11); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(5, -10); ctx.lineTo(4, -15); ctx.lineTo(1, -11); ctx.fill();
+      break;
+    case 'dog':
+      ctx.fillStyle = '#9c7a4c';
+      ctx.beginPath(); ctx.ellipse(0, 4, 12, 7, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(10, -4, 6, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(6, -9, 3, 6, 0.3, 0, Math.PI * 2); ctx.fill();
+      break;
+    case 'fugu':
+      ctx.fillStyle = '#d9c46a';
+      ctx.beginPath(); ctx.ellipse(0, 0, 11, 9, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#8a7a2e';
+      for (let i = 0; i < 6; i++) {
+        ctx.beginPath(); ctx.arc(Math.cos(i) * 10, Math.sin(i) * 8, 1.5, 0, Math.PI * 2); ctx.fill();
+      }
+      break;
+    case 'box':
+      ctx.fillStyle = '#c8965a';
+      ctx.fillRect(-w / 2, -h / 2, w, h);
+      ctx.fillStyle = '#8a5e33';
+      ctx.fillRect(-w / 2, -2, w, 4);
+      break;
+    default:
+      ctx.fillStyle = it.color;
+      ctx.fillRect(-w / 2, -h / 2, w, h);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
+      ctx.fillRect(-w / 2, -h / 2, w, 4);
+  }
+  ctx.restore();
+}
+
+function drawCat(s) {
+  const c = s.cat;
+  const def = cdef();
+  const moving = Math.min(1, Math.abs(c.v) / 40);
+  const bob = Math.sin(s.t * 6) * 1.5 * moving;
+  const cy = FLOOR_Y - 14 + bob;
+  const hurt = c.hurt > 0;
+  const near = s.items.some(it => it.y > cy - 110 && it.y < cy && Math.abs(it.x - c.x) < 60);
+  const breath = 1 + Math.sin(s.t * 3) * 0.03;
+  const look = Math.max(-1, Math.min(1, c.v / 80)) * 2;
+  const blinking = s.blink > 0;
+
+  // Nyan izi
+  if (meta.cat === 'nyan') {
+    for (let i = 0; i < s.trail.length; i++) {
+      ctx.globalAlpha = 1 - i / s.trail.length;
+      ctx.fillStyle = `hsl(${(s.t * 200 + i * 25) % 360}, 90%, 65%)`;
+      ctx.beginPath(); ctx.arc(s.trail[i], cy + 4, 6, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  ctx.save();
+  ctx.translate(c.x, cy);
+  ctx.scale(1, breath);
+
+  if (s.shield) {
+    ctx.fillStyle = '#c8965a';
+    ctx.fillRect(-30, -30, 60, 44);
+    ctx.strokeStyle = '#8a5e33';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(-30, -30, 60, 44);
+  }
+
+  ctx.fillStyle = hurt ? '#ff9e9e' : def.col;
+  ctx.strokeStyle = ctx.fillStyle;
+  ctx.lineWidth = 6;
+  ctx.lineCap = 'round';
+
+  // Kuyruk
+  ctx.beginPath();
+  ctx.moveTo(-18, 4);
+  ctx.quadraticCurveTo(-36, -4 + Math.sin(s.t * 8) * 6, -30, -20);
+  ctx.stroke();
+
+  // Gövde
+  ctx.beginPath(); ctx.ellipse(0, 0, 20, 14, 0, 0, Math.PI * 2); ctx.fill();
+
+  // Smokin kedinin göğüs kıyafeti
+  if (meta.cat === 'smokin') {
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.ellipse(12, -2, 5, 7, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = def.col;
+  }
+
+  // Kafa
+  ctx.beginPath(); ctx.arc(14, -16, 11, 0, Math.PI * 2); ctx.fill();
+
+  // Kulaklar
+  ctx.beginPath(); ctx.moveTo(6, -24); ctx.lineTo(8, -36); ctx.lineTo(16, -25); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(18, -25); ctx.lineTo(24, -36); ctx.lineTo(27, -22); ctx.fill();
+
+  // Tüyler diken diken (hasar)
+  if (hurt) {
+    ctx.fillStyle = '#fff';
+    for (let i = 0; i < 4; i++) {
+      const bx = -12 + i * 8;
+      ctx.beginPath(); ctx.moveTo(bx, -12); ctx.lineTo(bx + 3, -22); ctx.lineTo(bx + 6, -12); ctx.fill();
+    }
+  }
+
+  // Gözler
+  if (blinking) {
+    ctx.strokeStyle = '#222';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(7, -17); ctx.lineTo(13, -17);
+    ctx.moveTo(15, -17); ctx.lineTo(21, -17);
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = '#fff';
+    const er = (near || hurt) ? 3.2 : 2.4;
+    ctx.beginPath();
+    ctx.arc(10, -17, er, 0, Math.PI * 2);
+    ctx.arc(18, -17, er, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#222';
+    const pr = (near || hurt) ? 1.6 : 1.3;
+    ctx.beginPath();
+    ctx.arc(10 + look, -17, pr, 0, Math.PI * 2);
+    ctx.arc(18 + look, -17, pr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Astronot kaskı
+  if (meta.cat === 'astronot') {
+    ctx.strokeStyle = '#dfe8f2';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(14, -16, 17, 0, Math.PI * 2); ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawHUD(s) {
+  const R = regionOf(s.floor);
+  const mul = mult(s) * (s.fever > 0 ? 2 : 1);
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 22px system-ui';
+  ctx.fillText('Kat ' + s.floor, 16, 36);
+  ctx.font = '13px system-ui';
+  ctx.fillStyle = '#d8dcef';
+  ctx.fillText(R.name, 16, 56);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 22px system-ui';
+  ctx.fillText('❤'.repeat(Math.max(0, s.lives)), LW - 16, 36);
+  ctx.font = '15px system-ui';
+  let right = 'Skor ' + s.score;
+  if (s.mode === 'fish') right = 'Balık ' + s.fish;
+  if (s.mode === 'survive') right = 'Süre ' + Math.floor(s.t) + ' sn';
+  ctx.fillText(right, LW - 16, 58);
+
+  ctx.textAlign = 'left';
+  ctx.font = '12px system-ui';
+  ctx.fillStyle = '#ddd';
+  ctx.fillText('Halat', 16, 84);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+  ctx.fillRect(60, 74, 120, 10);
+  const low = s.rope < 25 && Math.floor(s.t * 4) % 2 === 0;
+  ctx.fillStyle = low ? '#ff4d4d' : '#e0b35a';
+  ctx.fillRect(60, 74, 120 * s.rope / 100, 10);
+  ctx.fillStyle = '#fff';
+  ctx.fillText('Kombo x' + mul, 16, 104);
+
+  ctx.fillStyle = '#ffd24a';
+  if (s.mode === 'fish') ctx.fillText('Kalan süre ' + Math.ceil(s.timeLeft) + ' sn', 16, 124);
+  if (s.mode === 'story') ctx.fillText('Bölüm ' + s.chapter + ' · hedef kat ' + s.goal, 16, 124);
+
+  if (s.fever > 0) {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+    ctx.fillRect(16, LH - 40, LW - 32, 14);
+    ctx.fillStyle = '#ffd24a';
+    ctx.fillRect(16, LH - 40, (LW - 32) * s.fever / FEVER_TIME, 14);
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 13px system-ui';
+    ctx.fillText('SÜPER MİYAV MODU', LW / 2, LH - 50);
+  }
+
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 20px system-ui';
+  s.pops.slice(-3).forEach((p, i) => {
+    ctx.globalAlpha = Math.min(1, p.t);
+    ctx.fillStyle = p.color;
+    ctx.fillText(p.text, LW / 2, 500 + i * 26);
+  });
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'left';
+}
+
+// ---------- OYUN AKIŞI ----------
+function startGame(mode, chapter) {
+  if (mode === 'daily' && meta.daily && meta.daily.date === todayKey()) return;
+  const ch = chapter || 1;
+  lastMode = mode;
+  lastChapter = ch;
+  rng = mode === 'daily' ? mulberry(strHash(todayKey())) : Math.random;
+  S = newState(mode, ch);
+  running = true;
+  ui.classList.add('hidden');
+}
+
+function endGame(won) {
+  if (!running) return;
+  running = false;
+  const s = S;
+  s.over = true;
+  const earned = Math.floor(s.score / 200) + s.fish + (won ? 10 * lastChapter : 0);
+  meta.fish += earned;
+  meta.best = Math.max(meta.best, s.score);
+  meta.bestFloor = Math.max(meta.bestFloor, s.floor);
+  if (lastMode === 'daily') meta.daily = { date: todayKey(), score: s.score, floor: s.floor };
+  if (lastMode === 'fish') meta.fishBest = Math.max(meta.fishBest, s.fish);
+  if (lastMode === 'survive') meta.surviveBest = Math.max(meta.surviveBest, Math.floor(s.t));
+  if (lastMode === 'story' && won) {
+    meta.story = Math.min(CHAPTERS, Math.max(meta.story, lastChapter + 1));
+    sfx.win();
+  }
+  saveMeta();
+
+  lastResult = { score: s.score, floor: s.floor, cause: s.lastHit };
+
+  if (lastMode === 'story') {
+    overMsg = won
+      ? `Bölüm ${lastChapter} tamamlandı! Kazandığın balık ${earned}.`
+      : `Bölüm ${lastChapter} bitmedi. Kat ${s.floor}'de düştün.`;
+  } else if (lastMode === 'fish') {
+    overMsg = `Süre bitti! ${s.fish} balık topladın. Kazandığın balık ${earned}.`;
+  } else if (lastMode === 'survive') {
+    overMsg = `${Math.floor(s.t)} saniye dayandın. Kazandığın balık ${earned}.`;
+  } else {
+    overMsg = `Kat ${s.floor}'e ulaştın! Skor ${s.score}, kazandığın balık ${earned}.`;
+  }
+
+  s.tilt = 0; s.angle = 0; s.cat.v = 0; s.cat.hurt = 0; s.flash = 0;
+  keyL = false; keyR = false;
+  openMenu(true);
+}
+
+function shareResult() {
+  const r = lastResult; if (!r) return;
+  const cause = r.cause
+    ? `Kat ${r.floor}'de ${r.cause} yüzünden düştüm!`
+    : `Kat ${r.floor}'de hıyardan korkup düştüm!`;
+  const text = `🐱 Asansör Kedisi: ${cause} Skor: ${r.score}`;
+  if (navigator.share) {
+    navigator.share({ text }).catch(() => {});
+  } else if (navigator.clipboard) {
+    navigator.clipboard.writeText(text)
+      .then(() => { msgEl.textContent = 'Metin panoya kopyalandı!'; })
+      .catch(() => {});
+  }
+}
+
+function btn(text, onClick, cls) {
+  const b = document.createElement('button');
+  b.textContent = text;
+  if (cls) b.className = cls;
+  b.addEventListener('click', onClick);
+  return b;
+}
+
+function play(mode, chapter) {
+  return async () => {
+    audio();
+    await enableGyro();
+    startGame(mode, chapter);
+  };
+}
+
+function recordLine() {
+  return `En iyi skor: ${meta.best} · En yüksek kat: ${meta.bestFloor} · Balık avı: ${meta.fishBest} · Hayatta kalma: ${meta.surviveBest} sn · Altın balık: ${meta.fish}`;
+}
+
+function openHome() {
+  isOver = false;
+  ui.classList.remove('hidden');
+  controls.innerHTML = '';
+  msgEl.textContent = 'Bir mod seç. Kediyi dengede tut, eşyalardan kaç.';
+  statsEl.textContent = recordLine();
+
+  controls.appendChild(btn('Hikâye', openStory, 'big'));
+  controls.appendChild(btn('Sonsuz', openEndless, 'alt'));
+  controls.appendChild(btn('Balık Avı', play('fish'), 'alt'));
+  controls.appendChild(btn('Hayatta Kalma', play('survive'), 'alt'));
+  controls.appendChild(btn('Mağaza', openShop, 'alt'));
+
+  const p = document.createElement('p');
+  p.className = 'small';
+  p.textContent = `Seçili kedi: ${cdef().name} · Kabin: ${SKINS[meta.skin].name}`;
+  controls.appendChild(p);
+}
+
+function openStory() {
+  ui.classList.remove('hidden');
+  controls.innerHTML = '';
+  msgEl.textContent = 'Katları sırayla geç. Her bölümü bitirince bir sonraki açılır.';
+  statsEl.textContent = `Açık bölüm: ${meta.story} / ${CHAPTERS}`;
+  for (let i = 1; i <= CHAPTERS; i++) {
+    const unlocked = i <= meta.story;
+    const b = btn(`${unlocked ? '' : '🔒 '}${i}. ${REGIONS[i - 1].name}`, play('story', i), 'alt');
+    if (!unlocked) b.disabled = true;
+    controls.appendChild(b);
+  }
+  controls.appendChild(btn('Geri', openHome, 'alt'));
+}
+
+function openEndless() {
+  ui.classList.remove('hidden');
+  controls.innerHTML = '';
+  msgEl.textContent = 'Durmadan yüksel. Rekorunu kır.';
+  statsEl.textContent = `En yüksek kat: ${meta.bestFloor} · En iyi skor: ${meta.best}`;
+  controls.appendChild(btn('Sonsuz Mod', play('normal'), 'big'));
+  const dailyDone = meta.daily && meta.daily.date === todayKey();
+  const db = btn(dailyDone ? 'Günlük Kule (bugün oynandı)' : 'Günlük Kule', play('daily'), 'alt');
+  db.disabled = !!dailyDone;
+  controls.appendChild(db);
+  controls.appendChild(btn('Geri', openHome, 'alt'));
+}
+
+function openMenu(over) {
+  if (!over) { openHome(); return; }
+  isOver = true;
+  ui.classList.remove('hidden');
+  controls.innerHTML = '';
+  msgEl.textContent = overMsg;
+  statsEl.textContent = recordLine();
+
+  if (lastMode !== 'daily') {
+    controls.appendChild(btn('Tekrar Dene', play(lastMode, lastChapter), 'big'));
+  }
+  if (lastResult) controls.appendChild(btn('Paylaş', shareResult, 'alt'));
+  controls.appendChild(btn('Ana Menü', openHome, 'alt'));
+}
+
+function shopRow(title, entries, ownedKey, selKey) {
+  const p = document.createElement('p');
+  p.className = 'small';
+  p.textContent = title;
+  controls.appendChild(p);
+  const r = document.createElement('div');
+  r.className = 'row';
+  for (const [key, name, cost] of entries) {
+    const owned = meta[ownedKey].includes(key);
+    const selected = meta[selKey] === key;
+    const text = owned ? (selected ? '✓ ' : '') + name : `${name} (${cost} balık)`;
+    const b = btn(text, () => {
+      if (owned) {
+        meta[selKey] = key;
+      } else if (meta.fish >= cost) {
+        meta.fish -= cost;
+        meta[ownedKey].push(key);
+        meta[selKey] = key;
+      }
+      saveMeta();
+      openShop();
+    }, 'alt');
+    if (!owned && meta.fish < cost) b.disabled = true;
+    r.appendChild(b);
+  }
+  controls.appendChild(r);
+}
+
+function openShop() {
+  ui.classList.remove('hidden');
+  controls.innerHTML = '';
+  msgEl.textContent = 'Altın balıklarınla yeni kediler ve kabinler aç. Seçtiğin kedi oyunda kullanılır.';
+  statsEl.textContent = `Altın balık: ${meta.fish}`;
+  shopRow('Kediler', Object.keys(CATS).map(k => [k, CATS[k].name, CATS[k].cost]), 'cats', 'cat');
+  shopRow('Asansör kabini', Object.keys(SKINS).map(k => [k, SKINS[k].name, SKINS[k].cost]), 'skins', 'skin');
+  controls.appendChild(btn('Geri', openHome, 'big'));
+}
+
+async function enableGyro() {
+  if (typeof DeviceOrientationEvent !== 'undefined' &&
+      typeof DeviceOrientationEvent.requestPermission === 'function') {
+    try {
+      const r = await DeviceOrientationEvent.requestPermission();
+      if (r !== 'granted') return;
+    } catch (e) { return; }
+  }
+  if (!gyroListening) {
+    gyroListening = true;
+    window.addEventListener('deviceorientation', e => {
+      if (e.gamma == null) return;
+      gyroOn = true;
+      gyro = Math.max(-1, Math.min(1, e.gamma / 25));
+    });
+  }
+}
+
+// ---------- GİRDİ ----------
+addEventListener('keydown', e => {
+  if (e.key === 'ArrowLeft') keyL = true;
+  if (e.key === 'ArrowRight') keyR = true;
+});
+addEventListener('keyup', e => {
+  if (e.key === 'ArrowLeft') keyL = false;
+  if (e.key === 'ArrowRight') keyR = false;
+});
+addEventListener('blur', () => { keyL = false; keyR = false; });
+
+// ---------- BOYUT VE DÖNGÜ ----------
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = innerWidth * dpr;
+  canvas.height = innerHeight * dpr;
+}
+addEventListener('resize', resize);
+
+loadMeta();
+S = newState('normal', 1);
+resize();
+openHome();
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  if (running) update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
